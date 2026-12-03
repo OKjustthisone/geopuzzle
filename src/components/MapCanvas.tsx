@@ -6,6 +6,7 @@ import type {
   ViewportTransform,
   WorldMapDataset,
 } from '../types/puzzle';
+import { WorldMapGraticule } from './WorldMapGraticule';
 
 export interface CameraRequest {
   id: number;
@@ -31,6 +32,7 @@ interface MapCanvasProps {
   onSelectPiece: (pieceId: string | null) => void;
   onMovePiece: (pieceId: string, dx: number, dy: number) => void;
   onSnapPiece: (pieceId: string) => void;
+  onCursorGeoChange?: (coord: { lat: number; lon: number } | null) => void;
 }
 
 interface DragSession {
@@ -137,10 +139,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectPiece,
   onMovePiece,
   onSnapPiece,
+  onCursorGeoChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const activePieceGroupRef = useRef<SVGGElement | null>(null);
   const dragRef = useRef<DragSession | null>(null);
+  const lastGeoKeyRef = useRef<string>('');
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
   const [draggingPieceId, setDraggingPieceId] = useState<string | null>(null);
   const [isNearSnap, setIsNearSnap] = useState(false);
@@ -302,6 +306,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   const handleSvgPointerMove = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
+      // Update live geographic latitude/longitude readout for cursor position
+      if (onCursorGeoChange && containerRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const mapX = (e.clientX - rect.left - viewport.x) / viewport.scale;
+        const mapY = (e.clientY - rect.top - viewport.y) / viewport.scale;
+        const geo = dataset.invertPoint(mapX, mapY);
+        const key = geo ? `${geo.lat.toFixed(1)},${geo.lon.toFixed(1)}` : 'none';
+        if (key !== lastGeoKeyRef.current) {
+          lastGeoKeyRef.current = key;
+          onCursorGeoChange(geo);
+        }
+      }
+
       const session = dragRef.current;
       if (!session || session.pointerId !== e.pointerId) return;
 
@@ -337,7 +354,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         setIsNearSnap((prev) => (prev === near ? prev : near));
       }
     },
-    [viewport, onViewportChange, getSnapThreshold],
+    [viewport, onViewportChange, getSnapThreshold, onCursorGeoChange, dataset],
   );
 
   const finishDragSession = useCallback(
@@ -438,6 +455,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         onPointerMove={handleSvgPointerMove}
         onPointerUp={finishDragSession}
         onPointerCancel={finishDragSession}
+        onPointerLeave={() => {
+          if (onCursorGeoChange && lastGeoKeyRef.current !== 'none') {
+            lastGeoKeyRef.current = 'none';
+            onCursorGeoChange(null);
+          }
+        }}
       >
         <defs>
           <linearGradient id="ocean-gradient" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -469,9 +492,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             className="ocean-board"
           />
 
-          {/* Latitude / Longitude Graticule */}
-          <path d={dataset.graticulePathD} className="graticule-lines" pointerEvents="none" />
-          <path d={dataset.equatorPathD} className="equator-line" pointerEvents="none" />
+          {/* Reusable World Map Latitude & Longitude Graticule + Axis Labels */}
+          <WorldMapGraticule
+            width={dataset.width}
+            height={dataset.height}
+            geoGrid={dataset.geoGrid}
+            scale={viewport.scale}
+          />
 
           {/* Layer 1: Subtle target country borders */}
           <BaseOutlinesLayer pieces={dataset.pieces} visible={showBaseOutlines} />

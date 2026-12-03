@@ -1,4 +1,4 @@
-import { geoGraticule10, geoMercator, geoPath } from 'd3-geo';
+import { geoGraticule, geoMercator, geoPath } from 'd3-geo';
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from 'geojson';
 import countries from 'i18n-iso-countries';
 import zhLocale from 'i18n-iso-countries/langs/zh.json';
@@ -7,9 +7,11 @@ import type { GeometryCollection, Topology } from 'topojson-specification';
 import worldAtlas50m from 'world-atlas/countries-50m.json';
 import type {
   BoundingBox,
+  GeoTick,
   PieceRuntimeState,
   Point2D,
   PuzzlePieceData,
+  WorldGeoGrid,
   WorldMapDataset,
 } from '../types/puzzle';
 
@@ -17,27 +19,75 @@ countries.registerLocale(zhLocale);
 
 export const MAP_WIDTH = 1200;
 export const MAP_HEIGHT = 850;
+export const MAP_INSET = 4;
 
-/** Curated Chinese name overrides for territories missing ISO numeric IDs or preferring standard Chinese names. */
+/**
+ * Exclude 51 tiny overseas dependent islands, uninhabited island groups, and ultra-micro island territories
+ * so the world map retains a clean, well-balanced set of 190 countries & major regions.
+ */
+const EXCLUDED_SMALL_ISLANDS = new Set<string>([
+  'S. Geo. and the Is.',
+  'Heard I. and McDonald Is.',
+  'Ashmore and Cartier Is.',
+  'Fr. S. Antarctic Lands',
+  'Br. Indian Ocean Ter.',
+  'Indian Ocean Ter.',
+  'Siachen Glacier',
+  'Pitcairn Is.',
+  'Norfolk Island',
+  'Saint Helena',
+  'Wallis and Futuna Is.',
+  'American Samoa',
+  'Cook Is.',
+  'Niue',
+  'Fr. Polynesia',
+  'Guam',
+  'N. Mariana Is.',
+  'St. Pierre and Miquelon',
+  'Bermuda',
+  'Cayman Is.',
+  'Turks and Caicos Is.',
+  'British Virgin Is.',
+  'U.S. Virgin Is.',
+  'Anguilla',
+  'Montserrat',
+  'St-Barthélemy',
+  'St-Martin',
+  'Sint Maarten',
+  'Aruba',
+  'Curaçao',
+  'Faeroe Is.',
+  'Åland',
+  'Isle of Man',
+  'Jersey',
+  'Guernsey',
+  'Falkland Is.',
+  'New Caledonia',
+  'Puerto Rico',
+  'Nauru',
+  'Palau',
+  'Marshall Is.',
+  'Micronesia',
+  'Kiribati',
+  'Tonga',
+  'St. Kitts and Nevis',
+  'Antigua and Barb.',
+  'Dominica',
+  'Saint Lucia',
+  'St. Vin. and Gren.',
+  'Grenada',
+  'São Tomé and Principe',
+]);
+
+/** Curated Chinese name overrides for regions missing ISO numeric IDs or preferring standard Chinese names. */
 const CUSTOM_ZH_BY_EN: Record<string, string> = {
   Somaliland: '索马里兰',
   Kosovo: '科索沃',
   'N. Cyprus': '北塞浦路斯',
-  'Indian Ocean Ter.': '澳属印度洋领地',
-  'Siachen Glacier': '锡亚琴冰川',
-  'Ashmore and Cartier Is.': '阿什莫尔和卡捷岛',
   'W. Sahara': '西撒哈拉',
   Taiwan: '中国台湾',
   'Hong Kong': '中国香港',
   Macao: '中国澳门',
-  'Falkland Is.': '福克兰群岛',
-  'S. Geo. and the Is.': '南乔治亚和南桑威奇群岛',
-  'Saint Helena': '圣赫勒拿',
-  'Br. Indian Ocean Ter.': '英属印度洋领地',
-  'Fr. S. Antarctic Lands': '法属南部领地',
-  'U.S. Virgin Is.': '美属维尔京群岛',
-  'British Virgin Is.': '英属维尔京群岛',
-  'N. Mariana Is.': '北马里亚纳群岛',
   'Central African Rep.': '中非',
   'Dem. Rep. Congo': '刚果（金）',
   Congo: '刚果（布）',
@@ -46,18 +96,6 @@ const CUSTOM_ZH_BY_EN: Record<string, string> = {
   'Bosnia and Herz.': '波黑',
   'Dominican Rep.': '多米尼加',
   'Solomon Is.': '所罗门群岛',
-  'Marshall Is.': '马绍尔群岛',
-  'Cayman Is.': '开曼群岛',
-  'Cook Is.': '库克群岛',
-  'Faroe Is.': '法罗群岛',
-  'Heard I. and McDonald Is.': '赫德岛和麦克唐纳群岛',
-  'Pitcairn Is.': '皮特凯恩群岛',
-  'Turks and Caicos Is.': '特克斯和凯科斯群岛',
-  'Wallis and Futuna Is.': '瓦利斯和富图纳群岛',
-  'St. Vin. and Gren.': '圣文森特和格林纳丁斯',
-  'St. Kitts and Nevis': '圣基茨和尼维斯',
-  'Antigua and Barb.': '安提瓜和巴布达',
-  'São Tomé and Principe': '圣多美和普林西比',
   'United States of America': '美国',
 };
 
@@ -116,19 +154,135 @@ function getLargestSubPolygonMetrics(
   };
 }
 
+export function createWorldMercatorProjection() {
+  return geoMercator()
+    .scale(180)
+    .translate([MAP_WIDTH / 2, 520])
+    .clipExtent([
+      [MAP_INSET, MAP_INSET],
+      [MAP_WIDTH - MAP_INSET, MAP_HEIGHT - MAP_INSET],
+    ]);
+}
+
+function makeParallelPath(lat: number, pathGen: ReturnType<typeof geoPath>): string {
+  const coords: [number, number][] = [];
+  for (let lon = -180; lon <= 180; lon += 5) {
+    coords.push([Math.max(-179.95, Math.min(179.95, lon)), lat]);
+  }
+  const line: Feature = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'LineString', coordinates: coords },
+  };
+  return pathGen(line) ?? '';
+}
+
+function makeMeridianPath(lon: number, pathGen: ReturnType<typeof geoPath>): string {
+  const coords: [number, number][] = [];
+  for (let lat = -82; lat <= 84; lat += 2) {
+    coords.push([lon, lat]);
+  }
+  const line: Feature = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'LineString', coordinates: coords },
+  };
+  return pathGen(line) ?? '';
+}
+
+function formatLonLabel(lon: number): string {
+  if (lon === 0) return '0°';
+  if (Math.abs(lon) === 180) return '180°';
+  return lon > 0 ? `${lon}°E` : `${Math.abs(lon)}°W`;
+}
+
+function formatLatLabel(lat: number): string {
+  if (lat === 0) return '0°';
+  return lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+}
+
+export function formatLatLon(lat: number, lon: number): { latText: string; lonText: string } {
+  const latDir = lat >= 0 ? 'N' : 'S';
+  const lonDir = lon >= 0 ? 'E' : 'W';
+  return {
+    latText: `${Math.abs(lat).toFixed(1)}°${latDir}`,
+    lonText: `${Math.abs(lon).toFixed(1)}°${lonDir}`,
+  };
+}
+
+function buildWorldGeoGrid(
+  projection: ReturnType<typeof geoMercator>,
+  pathGen: ReturnType<typeof geoPath>,
+): WorldGeoGrid {
+  const graticuleGen = geoGraticule()
+    .step([30, 15])
+    .extent([
+      [-180, -82],
+      [180, 84],
+    ]);
+
+  const graticulePathD = pathGen(graticuleGen()) ?? '';
+  const equatorPathD = makeParallelPath(0, pathGen);
+  const primeMeridianPathD = makeMeridianPath(0, pathGen);
+  const tropicCancerPathD = makeParallelPath(23.436, pathGen);
+  const tropicCapricornPathD = makeParallelPath(-23.436, pathGen);
+  const arcticCirclePathD = makeParallelPath(66.564, pathGen);
+  const antarcticCirclePathD = makeParallelPath(-66.564, pathGen);
+
+  const lonTicks: GeoTick[] = [];
+  for (let lon = -150; lon <= 150; lon += 30) {
+    const pt = projection([lon, 0]);
+    if (pt && pt[0] >= 18 && pt[0] <= MAP_WIDTH - 18) {
+      lonTicks.push({
+        value: lon,
+        coord: pt[0],
+        label: formatLonLabel(lon),
+        isPrimary: lon === 0,
+      });
+    }
+  }
+
+  const latTicks: GeoTick[] = [];
+  for (const lat of [75, 60, 45, 30, 15, 0, -15, -30, -45, -60, -75]) {
+    const pt = projection([0, lat]);
+    if (pt && pt[1] >= 16 && pt[1] <= MAP_HEIGHT - 16) {
+      latTicks.push({
+        value: lat,
+        coord: pt[1],
+        label: formatLatLabel(lat),
+        isPrimary: lat === 0,
+      });
+    }
+  }
+
+  const tropicCancerY = projection([0, 23.436])?.[1] ?? 0;
+  const tropicCapricornY = projection([0, -23.436])?.[1] ?? 0;
+  const arcticCircleY = projection([0, 66.564])?.[1] ?? 0;
+  const equatorY = projection([0, 0])?.[1] ?? 0;
+
+  return {
+    graticulePathD,
+    equatorPathD,
+    primeMeridianPathD,
+    tropicCancerPathD,
+    tropicCapricornPathD,
+    arcticCirclePathD,
+    antarcticCirclePathD,
+    tropicCancerY,
+    tropicCapricornY,
+    arcticCircleY,
+    equatorY,
+    lonTicks,
+    latTicks,
+  };
+}
+
 let cachedDataset: WorldMapDataset | null = null;
 
 export function getWorldMapDataset(): WorldMapDataset {
   if (cachedDataset) return cachedDataset;
 
-  const projection = geoMercator()
-    .scale(180)
-    .translate([MAP_WIDTH / 2, 520])
-    .clipExtent([
-      [4, 4],
-      [MAP_WIDTH - 4, MAP_HEIGHT - 4],
-    ]);
-
+  const projection = createWorldMercatorProjection();
   const pathGen = geoPath(projection);
 
   const topology = worldAtlas50m as unknown as Topology<{
@@ -144,13 +298,14 @@ export function getWorldMapDataset(): WorldMapDataset {
 
   for (let i = 0; i < fc.features.length; i++) {
     const feat = fc.features[i];
+    const rawEn = (feat.properties?.name ?? `Region ${i + 1}`).trim();
+    if (EXCLUDED_SMALL_ISLANDS.has(rawEn)) continue;
+
     const pathD = pathGen(feat);
     if (!pathD) continue;
 
-    const rawEn = (feat.properties?.name ?? `Region ${i + 1}`).trim();
     const rawIso = feat.id != null ? String(feat.id).padStart(3, '0') : undefined;
 
-    // Resolve unique stable ID (handles duplicate ISO 036 and missing ISO codes)
     let id = rawIso ? `iso-${rawIso}` : `custom-${rawEn.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     if (usedIds.has(id)) {
       id = `${id}-${rawEn.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
@@ -185,30 +340,29 @@ export function getWorldMapDataset(): WorldMapDataset {
   }
 
   // Sort by projected area DESCENDING so smaller pieces render ABOVE larger pieces
-  // and can never get buried under Russia, Canada, China, Antarctica, etc.
   pieces.sort((a, b) => b.area - a.area);
 
-  const graticulePathD = pathGen(geoGraticule10()) ?? '';
-  const equatorLine: Feature = {
-    type: 'Feature',
-    properties: {},
-    geometry: {
-      type: 'LineString',
-      coordinates: [
-        [-179.9, 0],
-        [0, 0],
-        [179.9, 0],
-      ],
-    },
+  const geoGrid = buildWorldGeoGrid(projection, pathGen);
+
+  const invertPoint = (x: number, y: number): { lat: number; lon: number } | null => {
+    if (x < MAP_INSET || x > MAP_WIDTH - MAP_INSET || y < MAP_INSET || y > MAP_HEIGHT - MAP_INSET) {
+      return null;
+    }
+    const inverted = projection.invert?.([x, y]);
+    if (!inverted || !Number.isFinite(inverted[0]) || !Number.isFinite(inverted[1])) {
+      return null;
+    }
+    const [lon, lat] = inverted;
+    if (lon < -180 || lon > 180 || lat < -85 || lat > 85) return null;
+    return { lat, lon };
   };
-  const equatorPathD = pathGen(equatorLine) ?? '';
 
   cachedDataset = {
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
-    graticulePathD,
-    equatorPathD,
+    geoGrid,
     pieces,
+    invertPoint,
   };
 
   return cachedDataset;
@@ -239,7 +393,7 @@ export function createScatteredState(
   const rng = createRng(seed);
   const result: Record<string, PieceRuntimeState> = {};
 
-  const pad = 24;
+  const pad = 28;
 
   for (let i = 0; i < pieces.length; i++) {
     const piece = pieces[i];
@@ -249,17 +403,14 @@ export function createScatteredState(
       continue;
     }
 
-    // Use full bounds when the piece does not span the antimeridian; otherwise use mainBounds
     const spansAntimeridian = piece.bounds.width > MAP_WIDTH * 0.78;
     const refBounds = spansAntimeridian ? piece.mainBounds : piece.bounds;
 
-    // Allowed offset range keeping the piece inside [pad, MAP_WIDTH - pad] x [pad, MAP_HEIGHT - pad]
     let minDx = pad - refBounds.minX;
     let maxDx = MAP_WIDTH - pad - refBounds.maxX;
     let minDy = pad - refBounds.minY;
     let maxDy = MAP_HEIGHT - pad - refBounds.maxY;
 
-    // Also guard outer islands (e.g. Alaska, Chukotka) of antimeridian-spanning nations during initial scatter
     if (spansAntimeridian) {
       if (piece.bounds.minX < 80) minDx = Math.max(minDx, -18);
       if (piece.bounds.maxX > MAP_WIDTH - 80) maxDx = Math.min(maxDx, 18);
@@ -289,9 +440,8 @@ export function createScatteredState(
       let candDy: number;
 
       if (!isHuge && attempt < 16) {
-        // Stratified global spread across the full ocean board so Europe/Africa aren't overcrowded
-        const targetCx = 48 + rng() * (MAP_WIDTH - 96);
-        const targetCy = 48 + rng() * (MAP_HEIGHT - 96);
+        const targetCx = 52 + rng() * (MAP_WIDTH - 104);
+        const targetCy = 52 + rng() * (MAP_HEIGHT - 104);
         candDx = targetCx - piece.mainCentroid.x;
         candDy = targetCy - piece.mainCentroid.y;
       } else {
@@ -301,13 +451,11 @@ export function createScatteredState(
         candDy = Math.sin(angle) * dist;
       }
 
-      // Clamp strictly within allowed board bounds
       candDx = Math.min(maxDx, Math.max(minDx, candDx));
       candDy = Math.min(maxDy, Math.max(minDy, candDy));
 
       const dist = Math.hypot(candDx, candDy);
       if (dist >= minDist) {
-        // Prefer candidates within a pleasing distance band (not right next to origin)
         const score = dist <= maxDist ? 1000 - Math.abs(dist - (minDist + maxDist) * 0.45) : 500;
         if (score > bestScore) {
           bestScore = score;
@@ -322,12 +470,17 @@ export function createScatteredState(
       }
     }
 
-    // Final safety guarantee: never start inside snap tolerance
     if (Math.hypot(bestDx, bestDy) < 62) {
       const pushX = Math.abs(minDx) > Math.abs(maxDx) ? minDx : maxDx;
       const pushY = Math.abs(minDy) > Math.abs(maxDy) ? minDy : maxDy;
-      bestDx = Math.abs(pushX) >= Math.abs(pushY) ? Math.sign(pushX || 1) * Math.min(Math.abs(pushX), 95) : bestDx;
-      bestDy = Math.abs(pushY) > Math.abs(pushX) ? Math.sign(pushY || -1) * Math.min(Math.abs(pushY), 95) : bestDy;
+      bestDx =
+        Math.abs(pushX) >= Math.abs(pushY)
+          ? Math.sign(pushX || 1) * Math.min(Math.abs(pushX), 95)
+          : bestDx;
+      bestDy =
+        Math.abs(pushY) > Math.abs(pushX)
+          ? Math.sign(pushY || -1) * Math.min(Math.abs(pushY), 95)
+          : bestDy;
     }
 
     result[piece.id] = {

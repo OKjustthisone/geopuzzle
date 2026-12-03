@@ -12,6 +12,29 @@ export interface BoundingBox {
   height: number;
 }
 
+export interface GeoTick {
+  value: number;
+  coord: number;
+  label: string;
+  isPrimary?: boolean;
+}
+
+export interface WorldGeoGrid {
+  graticulePathD: string;
+  equatorPathD: string;
+  primeMeridianPathD: string;
+  tropicCancerPathD: string;
+  tropicCapricornPathD: string;
+  arcticCirclePathD: string;
+  antarcticCirclePathD: string;
+  tropicCancerY: number;
+  tropicCapricornY: number;
+  arcticCircleY: number;
+  equatorY: number;
+  lonTicks: GeoTick[];
+  latTicks: GeoTick[];
+}
+
 export interface PuzzlePieceData {
   id: string;
   isoCode?: string;
@@ -48,9 +71,58 @@ export interface ViewportTransform {
 export interface WorldMapDataset {
   width: number;
   height: number;
-  graticulePathD: string;
-  equatorPathD: string;
+  geoGrid: WorldGeoGrid;
   pieces: PuzzlePieceData[];
+  /** Convert Mercator base SVG coordinate (x, y) back to geographic latitude/longitude. */
+  invertPoint: (x: number, y: number) => { lat: number; lon: number } | null;
 }
 
 export type FilterMode = 'all' | 'unplaced' | 'placed';
+
+/** Extensible puzzle mode types for current & future gameplays. */
+export type PuzzleModeType = 'world-map' | 'region-puzzle' | 'capital-quiz';
+
+export interface PuzzleModeMeta {
+  type: PuzzleModeType;
+  label: string;
+  shortLabel: string;
+  accent: 'blue' | 'emerald' | 'violet';
+}
+
+export const PUZZLE_MODES: Record<PuzzleModeType, PuzzleModeMeta> = {
+  'world-map': {
+    type: 'world-map',
+    label: '世界地图拼图',
+    shortLabel: '世界地图',
+    accent: 'blue',
+  },
+  'region-puzzle': {
+    type: 'region-puzzle',
+    label: '区域地理拼图',
+    shortLabel: '地理拼图',
+    accent: 'emerald',
+  },
+  'capital-quiz': {
+    type: 'capital-quiz',
+    label: '首都解谜',
+    shortLabel: '首都解谜',
+    accent: 'violet',
+  },
+};
+
+export interface GameHistoryRecord {
+  id: string;
+  modeType: PuzzleModeType;
+  modeLabel: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** HH:mm:ss */
+  time: string;
+  completedAt: number;
+  /** Duration in seconds */
+  durationSeconds: number;
+  placedCount: number;
+  totalCount: number;
+  hintsUsed: number;
+  completed: boolean;
+}

@@ -1,28 +1,23 @@
 import React from 'react';
-import { Award, Clock, HelpCircle, RotateCcw, X } from 'lucide-react';
+import { Award, Clock, HelpCircle, History, RotateCcw, X } from 'lucide-react';
+import { formatDurationZh } from '../utils/history';
 
 interface VictoryModalProps {
+  modeLabel: string;
   totalCount: number;
   elapsedSeconds: number;
   hintsUsed: number;
+  onViewHistory: () => void;
   onPlayAgain: () => void;
   onClose: () => void;
 }
 
-function formatDuration(sec: number): string {
-  const hrs = Math.floor(sec / 3600);
-  const mins = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (hrs > 0) {
-    return `${hrs}时${String(mins).padStart(2, '0')}分${String(s).padStart(2, '0')}秒`;
-  }
-  return `${mins}分${String(s).padStart(2, '0')}秒`;
-}
-
 export const VictoryModal: React.FC<VictoryModalProps> = ({
+  modeLabel,
   totalCount,
   elapsedSeconds,
   hintsUsed,
+  onViewHistory,
   onPlayAgain,
   onClose,
 }) => {
@@ -36,17 +31,17 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           <Award size={36} />
         </div>
         <h2 id="victory-title" className="victory-title">
-          恭喜完成世界地理拼图！
+          恭喜完成{modeLabel}！
         </h2>
         <p className="victory-subtitle">
-          你已成功将全部 <strong>{totalCount}</strong> 个国家和地区还原至墨卡托地图的正确位置。
+          你已成功将全部 <strong>{totalCount}</strong> 个国家和地区还原至墨卡托地图的正确位置，本次成绩已自动保存至历史记录。
         </p>
 
         <div className="victory-stats">
           <div className="victory-stat-box">
             <Clock size={18} className="stat-icon" />
-            <span className="stat-label">总用时</span>
-            <strong className="stat-value">{formatDuration(elapsedSeconds)}</strong>
+            <span className="stat-label">还原时长</span>
+            <strong className="stat-value">{formatDurationZh(elapsedSeconds)}</strong>
           </div>
           <div className="victory-stat-box">
             <HelpCircle size={18} className="stat-icon" />
@@ -56,8 +51,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         </div>
 
         <div className="victory-actions">
-          <button type="button" className="victory-btn-secondary" onClick={onClose}>
-            欣赏地图
+          <button type="button" className="victory-btn-secondary" onClick={onViewHistory}>
+            <History size={15} />
+            历史记录
           </button>
           <button type="button" className="victory-btn-primary" onClick={onPlayAgain}>
             <RotateCcw size={16} />

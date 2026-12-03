@@ -1,11 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Compass, Play } from 'lucide-react';
 import { BottomControls } from './components/BottomControls';
 import { CountrySidebar } from './components/CountrySidebar';
+import { HistoryModal } from './components/HistoryModal';
 import { MapCanvas, type CameraRequest } from './components/MapCanvas';
 import { TopRightHud } from './components/TopRightHud';
 import { VictoryModal } from './components/VictoryModal';
-import { createScatteredState, getWorldMapDataset } from './data/worldMap';
-import type { PieceRuntimeState, ViewportTransform } from './types/puzzle';
+import { createScatteredState, formatLatLon, getWorldMapDataset } from './data/worldMap';
+import {
+  PUZZLE_MODES,
+  type GameHistoryRecord,
+  type PieceRuntimeState,
+  type PuzzleModeType,
+  type ViewportTransform,
+} from './types/puzzle';
+import {
+  createHistoryRecord,
+  loadHistoryRecords,
+  saveHistoryRecords,
+} from './utils/history';
 import {
   playHintSound,
   playSelectSound,
@@ -13,12 +26,14 @@ import {
   playVictorySound,
 } from './utils/sound';
 
-const STORAGE_KEY = 'world-geo-puzzle-state-v1';
+const CURRENT_MODE: PuzzleModeType = 'world-map';
+const STORAGE_KEY = 'world-geo-puzzle-state-v2';
 
 interface SavedGameData {
   pieces: Record<string, PieceRuntimeState>;
   hintsUsed: number;
   elapsedSeconds: number;
+  completionRecorded?: boolean;
 }
 
 function loadSavedState(pieceIds: string[]): SavedGameData | null {
@@ -27,7 +42,7 @@ function loadSavedState(pieceIds: string[]): SavedGameData | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedGameData;
     if (!parsed || typeof parsed !== 'object' || !parsed.pieces) return null;
-    // Verify all current piece IDs exist in saved data
+    if (Object.keys(parsed.pieces).length !== pieceIds.length) return null;
     for (const id of pieceIds) {
       const entry = parsed.pieces[id];
       if (
@@ -43,6 +58,7 @@ function loadSavedState(pieceIds: string[]): SavedGameData | null {
       pieces: parsed.pieces,
       hintsUsed: typeof parsed.hintsUsed === 'number' ? parsed.hintsUsed : 0,
       elapsedSeconds: typeof parsed.elapsedSeconds === 'number' ? parsed.elapsedSeconds : 0,
+      completionRecorded: Boolean(parsed.completionRecorded),
     };
   } catch {
     return null;
@@ -55,9 +71,10 @@ function computeFitViewport(
   mapW: number,
   mapH: number,
 ): ViewportTransform {
-  const padX = 28;
-  const padTop = 64;
-  const padBottom = 64;
+  // Leave comfortable margin for outer lat/lon axis labels and top/bottom HUD pills
+  const padX = 52;
+  const padTop = 78;
+  const padBottom = 72;
   const availW = Math.max(200, containerW - padX * 2);
   const availH = Math.max(200, containerH - padTop - padBottom);
   const scale = Math.min(availW / mapW, availH / mapH);
@@ -88,6 +105,15 @@ export function App() {
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(
     () => initialSave?.elapsedSeconds ?? 0,
   );
+  const [completionRecorded, setCompletionRecorded] = useState<boolean>(
+    () => initialSave?.completionRecorded ?? false,
+  );
+  const [timerPaused, setTimerPaused] = useState(false);
+
+  const [historyRecords, setHistoryRecords] = useState<GameHistoryRecord[]>(() =>
+    loadHistoryRecords(),
+  );
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [hintPieceId, setHintPieceId] = useState<string | null>(null);
@@ -99,8 +125,13 @@ export function App() {
   const [showMicroMarkers, setShowMicroMarkers] = useState(true);
   const [showHoverTooltip, setShowHoverTooltip] = useState(true);
   const [muted, setMuted] = useState(false);
+  const [cursorGeo, setCursorGeo] = useState<{ lat: number; lon: number } | null>(null);
 
-  const [toast, setToast] = useState<{ id: number; message: string; tone: 'info' | 'success' | 'warn' } | null>(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'info' | 'success' | 'warn';
+  } | null>(null);
   const [showVictory, setShowVictory] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
@@ -113,6 +144,16 @@ export function App() {
   const snapTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Refs to read latest values safely inside callbacks
+  const elapsedRef = useRef(elapsedSeconds);
+  const hintsRef = useRef(hintsUsed);
+  useEffect(() => {
+    elapsedRef.current = elapsedSeconds;
+  }, [elapsedSeconds]);
+  useEffect(() => {
+    hintsRef.current = hintsUsed;
+  }, [hintsUsed]);
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'warn' = 'info') => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -133,28 +174,58 @@ export function App() {
 
   const isCompleted = placedCount === totalCount && totalCount > 0;
 
-  // Elapsed timer (pauses once completed)
+  // Live timer (pauses automatically when completed, manually paused, modal open, or tab hidden)
   useEffect(() => {
-    if (isCompleted) return;
+    if (isCompleted || timerPaused || historyOpen || confirmResetOpen) return;
     const id = window.setInterval(() => {
-      setElapsedSeconds((s) => s + 1);
+      if (document.visibilityState === 'visible') {
+        setElapsedSeconds((s) => s + 1);
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isCompleted]);
+  }, [isCompleted, timerPaused, historyOpen, confirmResetOpen]);
 
-  // Save to localStorage whenever state updates
+  // Persist current game progress
   useEffect(() => {
     try {
       const payload: SavedGameData = {
         pieces: pieceStates,
         hintsUsed,
         elapsedSeconds,
+        completionRecorded,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota issues
     }
-  }, [pieceStates, hintsUsed, elapsedSeconds]);
+  }, [pieceStates, hintsUsed, elapsedSeconds, completionRecorded]);
+
+  // Persist history records
+  useEffect(() => {
+    saveHistoryRecords(historyRecords);
+  }, [historyRecords]);
+
+  const appendHistory = useCallback(
+    (params: {
+      placed: number;
+      total: number;
+      duration: number;
+      hints: number;
+      completed: boolean;
+    }) => {
+      const record = createHistoryRecord({
+        modeType: CURRENT_MODE,
+        durationSeconds: params.duration,
+        placedCount: params.placed,
+        totalCount: params.total,
+        hintsUsed: params.hints,
+        completed: params.completed,
+      });
+      setHistoryRecords((prev) => [record, ...prev]);
+      return record;
+    },
+    [],
+  );
 
   // Fit viewport once container dimensions are measured
   const handleContainerSizeChange = useCallback(
@@ -205,7 +276,6 @@ export function App() {
       if (pieceId) {
         playSelectSound(muted);
       }
-      // Clear active hint if user selects a different piece
       if (hintPieceId && pieceId !== hintPieceId) {
         setHintPieceId(null);
         if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
@@ -283,6 +353,7 @@ export function App() {
       const piece = piecesById.get(pieceId);
       if (!piece) return;
 
+      let justFinishedAll = false;
       setPieceStates((prev) => {
         const existing = prev[pieceId];
         if (!existing || existing.placed) return prev;
@@ -296,18 +367,27 @@ export function App() {
             placedAt: Date.now(),
           },
         };
-
-        // Check if this was the final piece!
         const newPlaced = Object.values(next).filter((s) => s.placed).length;
         if (newPlaced === dataset.pieces.length) {
-          window.setTimeout(() => {
-            playVictorySound(muted);
-            setShowVictory(true);
-          }, 350);
+          justFinishedAll = true;
         }
-
         return next;
       });
+
+      if (justFinishedAll && !completionRecorded) {
+        setCompletionRecorded(true);
+        appendHistory({
+          placed: dataset.pieces.length,
+          total: dataset.pieces.length,
+          duration: elapsedRef.current,
+          hints: hintsRef.current,
+          completed: true,
+        });
+        window.setTimeout(() => {
+          playVictorySound(muted);
+          setShowVictory(true);
+        }, 350);
+      }
 
       playSnapSound(muted);
       setSelectedPieceId((cur) => (cur === pieceId ? null : cur));
@@ -321,7 +401,7 @@ export function App() {
 
       showToast(`已成功还原：${piece.nameZh}`, 'success');
     },
-    [piecesById, dataset.pieces.length, muted, showToast],
+    [piecesById, dataset.pieces.length, completionRecorded, appendHistory, muted, showToast],
   );
 
   const handleTriggerHint = useCallback(() => {
@@ -341,7 +421,6 @@ export function App() {
     setHintsUsed((c) => c + 1);
     playHintSound(muted);
 
-    // Ensure the flashing target is visible in the viewport (pan only if outside)
     setCameraRequest({
       id: Date.now(),
       target: piece.mainCentroid,
@@ -361,26 +440,74 @@ export function App() {
     showToast('已重新打散所有未还原的拼图小块', 'info');
   }, [dataset.pieces, showToast]);
 
-  const performFullReset = useCallback(() => {
-    setPieceStates(createScatteredState(dataset.pieces, Date.now()));
-    setSelectedPieceId(null);
-    setHintPieceId(null);
-    setRecentSnappedId(null);
-    setHintsUsed(0);
-    setElapsedSeconds(0);
-    setShowVictory(false);
-    setConfirmResetOpen(false);
-    handleResetView();
-    showToast('游戏已重置，开启新一轮世界拼图挑战！', 'info');
-  }, [dataset.pieces, handleResetView, showToast]);
+  const performFullReset = useCallback(
+    (saveCurrentToHistory = false) => {
+      if (saveCurrentToHistory && placedCount > 0 && !completionRecorded) {
+        appendHistory({
+          placed: placedCount,
+          total: totalCount,
+          duration: elapsedRef.current,
+          hints: hintsRef.current,
+          completed: placedCount === totalCount,
+        });
+      }
+      setPieceStates(createScatteredState(dataset.pieces, Date.now()));
+      setSelectedPieceId(null);
+      setHintPieceId(null);
+      setRecentSnappedId(null);
+      setHintsUsed(0);
+      setElapsedSeconds(0);
+      setCompletionRecorded(false);
+      setTimerPaused(false);
+      setShowVictory(false);
+      setConfirmResetOpen(false);
+      handleResetView();
+      showToast(
+        saveCurrentToHistory
+          ? '已保存本次进度至历史记录，并开启新一轮挑战！'
+          : '游戏已重置，开启新一轮世界拼图挑战！',
+        'info',
+      );
+    },
+    [
+      placedCount,
+      totalCount,
+      completionRecorded,
+      appendHistory,
+      dataset.pieces,
+      handleResetView,
+      showToast,
+    ],
+  );
+
+  const handleSnapshotCurrentToHistory = useCallback(() => {
+    if (placedCount === 0 && elapsedSeconds === 0) return;
+    appendHistory({
+      placed: placedCount,
+      total: totalCount,
+      duration: elapsedSeconds,
+      hints: hintsUsed,
+      completed: isCompleted,
+    });
+    showToast('已将当前进度与用时记录到历史记录', 'success');
+  }, [placedCount, totalCount, elapsedSeconds, hintsUsed, isCompleted, appendHistory, showToast]);
 
   const handleRequestReset = useCallback(() => {
-    if (placedCount === 0) {
-      performFullReset();
+    if (placedCount === 0 && elapsedSeconds < 10) {
+      performFullReset(false);
     } else {
       setConfirmResetOpen(true);
     }
-  }, [placedCount, performFullReset]);
+  }, [placedCount, elapsedSeconds, performFullReset]);
+
+  const handleDeleteHistory = useCallback((id: string) => {
+    setHistoryRecords((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleClearHistory = useCallback(() => {
+    setHistoryRecords([]);
+    showToast('已清空所有历史记录', 'info');
+  }, [showToast]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -395,6 +522,7 @@ export function App() {
         setSelectedPieceId(null);
         setHintPieceId(null);
         setConfirmResetOpen(false);
+        setHistoryOpen(false);
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomAtCenter(1.25);
@@ -422,6 +550,7 @@ export function App() {
 
   const selectedPiece = selectedPieceId ? piecesById.get(selectedPieceId) ?? null : null;
   const selectedIsPlaced = selectedPieceId ? Boolean(pieceStates[selectedPieceId]?.placed) : false;
+  const formattedGeo = cursorGeo ? formatLatLon(cursorGeo.lat, cursorGeo.lon) : null;
 
   return (
     <div className="app-shell">
@@ -454,14 +583,39 @@ export function App() {
           onSelectPiece={handleSelectPiece}
           onMovePiece={handleMovePiece}
           onSnapPiece={handleSnapPiece}
+          onCursorGeoChange={setCursorGeo}
         />
 
-        {/* Top-Right HUD with prominent '?' Help Button */}
+        {/* Pause Curtain Overlay */}
+        {timerPaused && !isCompleted && (
+          <div className="pause-overlay">
+            <div className="pause-card">
+              <h3>计时已暂停</h3>
+              <p>随时可以继续你的世界地理拼图挑战</p>
+              <button
+                type="button"
+                className="victory-btn-primary"
+                onClick={() => setTimerPaused(false)}
+              >
+                <Play size={16} />
+                继续拼图
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Top-Right HUD with Timer, History, Selected Piece & prominent '?' Help Button */}
         <TopRightHud
           selectedPiece={selectedPiece}
           selectedIsPlaced={selectedIsPlaced}
           hintActive={Boolean(hintPieceId)}
           muted={muted}
+          elapsedSeconds={elapsedSeconds}
+          timerPaused={timerPaused}
+          isCompleted={isCompleted}
+          historyCount={historyRecords.length}
+          onToggleTimerPause={() => setTimerPaused((p) => !p)}
+          onOpenHistory={() => setHistoryOpen(true)}
           onTriggerHint={handleTriggerHint}
           onLocateSelected={handleLocateSelected}
           onToggleMute={() => setMuted((m) => !m)}
@@ -483,9 +637,22 @@ export function App() {
           onToggleHoverTooltip={() => setShowHoverTooltip((v) => !v)}
         />
 
-        {/* Subtle Bottom-Left Controls Hint */}
-        <div className="bottom-left-tip">
-          滚轮缩放 · 拖拽空白海域平移 · 选中小块拖拽还原（接近目标自动吸附）
+        {/* Bottom-Left Live Lat/Lon Coordinate Readout + Usage Tip */}
+        <div className="bottom-left-bar">
+          <div className="geo-coord-badge" title="当前指针所在经纬度（墨卡托投影）">
+            <Compass size={14} className="geo-coord-icon" />
+            {formattedGeo ? (
+              <span className="geo-coord-text">
+                纬度 <strong>{formattedGeo.latText}</strong> · 经度{' '}
+                <strong>{formattedGeo.lonText}</strong>
+              </span>
+            ) : (
+              <span className="geo-coord-text is-muted">移动鼠标查看经纬度</span>
+            )}
+          </div>
+          <div className="bottom-left-tip">
+            滚轮缩放 · 拖拽海域平移 · 接近目标自动吸附
+          </div>
         </div>
 
         {/* Floating Toast Notification */}
@@ -496,15 +663,27 @@ export function App() {
         )}
       </main>
 
+      {/* History Modal */}
+      {historyOpen && (
+        <HistoryModal
+          records={historyRecords}
+          canSnapshotCurrent={placedCount > 0 && !completionRecorded}
+          onSnapshotCurrent={handleSnapshotCurrentToHistory}
+          onDeleteRecord={handleDeleteHistory}
+          onClearAll={handleClearHistory}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+
       {/* Reset Confirmation Modal */}
       {confirmResetOpen && (
         <div className="victory-overlay" role="dialog" aria-modal="true">
           <div className="confirm-card">
             <h3 className="confirm-title">确认重新开始？</h3>
             <p className="confirm-desc">
-              当前已还原 <strong>{placedCount} / {totalCount}</strong> 个国家和地区，重新开始将清空当前进度并重新打散所有拼图块。
+              当前已还原 <strong>{placedCount} / {totalCount}</strong> 个国家和地区，重置将清空当前进度并重置计时器。
             </p>
-            <div className="victory-actions">
+            <div className="victory-actions confirm-actions-wrap">
               <button
                 type="button"
                 className="victory-btn-secondary"
@@ -512,12 +691,21 @@ export function App() {
               >
                 取消
               </button>
+              {placedCount > 0 && !completionRecorded && (
+                <button
+                  type="button"
+                  className="victory-btn-primary"
+                  onClick={() => performFullReset(true)}
+                >
+                  保存记录并重开
+                </button>
+              )}
               <button
                 type="button"
                 className="victory-btn-danger"
-                onClick={performFullReset}
+                onClick={() => performFullReset(false)}
               >
-                确认重置
+                直接重置
               </button>
             </div>
           </div>
@@ -527,10 +715,15 @@ export function App() {
       {/* Victory Celebration Modal */}
       {showVictory && (
         <VictoryModal
+          modeLabel={PUZZLE_MODES[CURRENT_MODE].label}
           totalCount={totalCount}
           elapsedSeconds={elapsedSeconds}
           hintsUsed={hintsUsed}
-          onPlayAgain={performFullReset}
+          onViewHistory={() => {
+            setShowVictory(false);
+            setHistoryOpen(true);
+          }}
+          onPlayAgain={() => performFullReset(false)}
           onClose={() => setShowVictory(false)}
         />
       )}
