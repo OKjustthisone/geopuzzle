@@ -59,7 +59,11 @@ export const BottomControls: React.FC<BottomControlsProps> = ({
           type="button"
           className={`map-toggle-btn ${showHoverTooltip ? 'active' : ''}`}
           onClick={onToggleHoverTooltip}
-          title={showHoverTooltip ? '关闭鼠标悬停国名提示（盲拼模式）' : '开启鼠标悬停国名提示'}
+          title={
+            showHoverTooltip
+              ? '关闭未还原拼图块的悬停国名提示（已还原国家始终显示）'
+              : '开启未还原拼图块的悬停国名提示（已还原国家始终显示）'
+          }
         >
           {showHoverTooltip ? <Eye size={15} /> : <EyeOff size={15} />}
           <span>悬停提示</span>

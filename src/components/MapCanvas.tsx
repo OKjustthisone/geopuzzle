@@ -407,7 +407,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   const handleHoverPiece = useCallback(
     (piece: PuzzlePieceData | null, placed: boolean, e?: React.PointerEvent) => {
-      if (!showHoverTooltip || !piece || !e || draggingPieceId || isPanning) {
+      // Hover toggle applies only to unplaced pieces; placed (restored) pieces ALWAYS show country name on hover
+      if ((!placed && !showHoverTooltip) || !piece || !e || draggingPieceId || isPanning) {
         setHoverInfo(null);
         return;
       }
@@ -602,6 +603,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               className={`active-piece-group ${draggingPieceId === selectedPiece.id ? 'is-dragging' : ''} ${isNearSnap ? 'is-near-snap' : ''} ${pulsePieceId === selectedPiece.id ? 'is-locating' : ''}`}
               filter="url(#selected-shadow)"
               onPointerDown={(e) => handlePiecePointerDown(selectedPiece, e)}
+              onPointerEnter={(e) => handleHoverPiece(selectedPiece, false, e)}
+              onPointerMove={(e) => handleHoverPiece(selectedPiece, false, e)}
+              onPointerLeave={() => handleHoverPiece(null, false)}
             >
               <path d={selectedPiece.pathD} className="active-piece-path" />
               {showMicroUnplaced && selectedPiece.isMicro && (
@@ -626,8 +630,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* Hover Tooltip */}
-      {hoverInfo && (
+      {/* Hover Tooltip (placed pieces always show; unplaced pieces respect showHoverTooltip) */}
+      {hoverInfo && (hoverInfo.placed || showHoverTooltip) && (
         <div
           className="map-hover-tooltip"
           style={{

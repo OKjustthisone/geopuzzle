@@ -2,8 +2,13 @@ import { geoGraticule, geoMercator, geoPath } from 'd3-geo';
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from 'geojson';
 import countries from 'i18n-iso-countries';
 import zhLocale from 'i18n-iso-countries/langs/zh.json';
-import { feature as topoFeature } from 'topojson-client';
-import type { GeometryCollection, Topology } from 'topojson-specification';
+import { feature as topoFeature, merge as topoMerge } from 'topojson-client';
+import type {
+  GeometryCollection,
+  MultiPolygon as TopoMultiPolygon,
+  Polygon as TopoPolygon,
+  Topology,
+} from 'topojson-specification';
 import worldAtlas50m from 'world-atlas/countries-50m.json';
 import type {
   BoundingBox,
@@ -20,6 +25,9 @@ countries.registerLocale(zhLocale);
 export const MAP_WIDTH = 1200;
 export const MAP_HEIGHT = 850;
 export const MAP_INSET = 4;
+const MERCATOR_SCALE = 175;
+const MERCATOR_TX = 590;
+const MERCATOR_TY = 520;
 
 /**
  * Exclude 51 tiny overseas dependent islands, uninhabited island groups, and ultra-micro island territories
@@ -79,15 +87,15 @@ const EXCLUDED_SMALL_ISLANDS = new Set<string>([
   'São Tomé and Principe',
 ]);
 
+/** ISO numeric IDs merged into China (Mainland China + Taiwan + Hong Kong + Macao). */
+const CHINA_MERGED_ISOS = new Set<string>(['156', '158', '344', '446']);
+
 /** Curated Chinese name overrides for regions missing ISO numeric IDs or preferring standard Chinese names. */
 const CUSTOM_ZH_BY_EN: Record<string, string> = {
   Somaliland: '索马里兰',
   Kosovo: '科索沃',
   'N. Cyprus': '北塞浦路斯',
   'W. Sahara': '西撒哈拉',
-  Taiwan: '中国台湾',
-  'Hong Kong': '中国香港',
-  Macao: '中国澳门',
   'Central African Rep.': '中非',
   'Dem. Rep. Congo': '刚果（金）',
   Congo: '刚果（布）',
@@ -156,8 +164,26 @@ function getLargestSubPolygonMetrics(
 
 export function createWorldMercatorProjection() {
   return geoMercator()
-    .scale(180)
-    .translate([MAP_WIDTH / 2, 520])
+    .scale(MERCATOR_SCALE)
+    .translate([MERCATOR_TX, MERCATOR_TY])
+    .clipExtent([
+      [MAP_INSET, MAP_INSET],
+      [MAP_WIDTH - MAP_INSET, MAP_HEIGHT - MAP_INSET],
+    ]);
+}
+
+/**
+ * Unwrapped Mercator projection rotated by -100° and shifted back by +100° in pixels.
+ * Aligns 1:1 with the standard projection across 19°E–180°E, while keeping Russia's
+ * Chukotka Peninsula (180°E–169.6°W) seamlessly attached on the right instead of
+ * splitting a tiny piece to the far-left edge of the map.
+ */
+function createRussiaUnifiedProjection() {
+  const shift100Px = ((100 * Math.PI) / 180) * MERCATOR_SCALE;
+  return geoMercator()
+    .rotate([-100, 0])
+    .scale(MERCATOR_SCALE)
+    .translate([MERCATOR_TX + shift100Px, MERCATOR_TY])
     .clipExtent([
       [MAP_INSET, MAP_INSET],
       [MAP_WIDTH - MAP_INSET, MAP_HEIGHT - MAP_INSET],
@@ -284,6 +310,7 @@ export function getWorldMapDataset(): WorldMapDataset {
 
   const projection = createWorldMercatorProjection();
   const pathGen = geoPath(projection);
+  const russiaPathGen = geoPath(createRussiaUnifiedProjection());
 
   const topology = worldAtlas50m as unknown as Topology<{
     countries: GeometryCollection<{ name?: string }>;
@@ -293,18 +320,43 @@ export function getWorldMapDataset(): WorldMapDataset {
     topology.objects.countries,
   ) as unknown as FeatureCollection<Geometry, { name?: string }>;
 
+  // Merge Mainland China, Taiwan, Hong Kong, and Macao into one unified China polygon
+  const chinaTopoGeoms = topology.objects.countries.geometries.filter(
+    (g): g is TopoPolygon<{ name?: string }> | TopoMultiPolygon<{ name?: string }> =>
+      g.id != null &&
+      CHINA_MERGED_ISOS.has(String(g.id).padStart(3, '0')) &&
+      (g.type === 'Polygon' || g.type === 'MultiPolygon'),
+  );
+  const mergedChinaGeom =
+    chinaTopoGeoms.length > 0 ? topoMerge(topology, chinaTopoGeoms) : null;
+
   const usedIds = new Set<string>();
   const pieces: PuzzlePieceData[] = [];
 
   for (let i = 0; i < fc.features.length; i++) {
-    const feat = fc.features[i];
+    let feat = fc.features[i];
     const rawEn = (feat.properties?.name ?? `Region ${i + 1}`).trim();
     if (EXCLUDED_SMALL_ISLANDS.has(rawEn)) continue;
 
-    const pathD = pathGen(feat);
-    if (!pathD) continue;
-
     const rawIso = feat.id != null ? String(feat.id).padStart(3, '0') : undefined;
+
+    // Skip Taiwan, Hong Kong, Macao as standalone pieces (merged into China 156)
+    if (rawIso && CHINA_MERGED_ISOS.has(rawIso) && rawIso !== '156') {
+      continue;
+    }
+
+    if (rawIso === '156' && mergedChinaGeom) {
+      feat = {
+        ...feat,
+        geometry: mergedChinaGeom,
+      };
+    }
+
+    // Use unified eastern projection for Russia (ISO 643) so Chukotka stays attached on the right
+    const activePathGen = rawIso === '643' ? russiaPathGen : pathGen;
+
+    const pathD = activePathGen(feat);
+    if (!pathD) continue;
 
     let id = rawIso ? `iso-${rawIso}` : `custom-${rawEn.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     if (usedIds.has(id)) {
@@ -315,11 +367,11 @@ export function getWorldMapDataset(): WorldMapDataset {
     const isoZh = rawIso ? countries.getName(rawIso, 'zh') : undefined;
     const nameZh = CUSTOM_ZH_BY_EN[rawEn] ?? isoZh ?? rawEn;
 
-    const area = Math.max(0.0001, pathGen.area(feat));
-    const bounds = makeBoundingBox(pathGen.bounds(feat));
+    const area = Math.max(0.0001, activePathGen.area(feat));
+    const bounds = makeBoundingBox(activePathGen.bounds(feat));
     const { centroid: mainCentroid, bounds: mainBounds } = getLargestSubPolygonMetrics(
       feat,
-      pathGen,
+      activePathGen,
     );
 
     const mainDiag = Math.hypot(mainBounds.width, mainBounds.height);
@@ -352,8 +404,9 @@ export function getWorldMapDataset(): WorldMapDataset {
     if (!inverted || !Number.isFinite(inverted[0]) || !Number.isFinite(inverted[1])) {
       return null;
     }
-    const [lon, lat] = inverted;
-    if (lon < -180 || lon > 180 || lat < -85 || lat > 85) return null;
+    const [rawLon, lat] = inverted;
+    if (lat < -85 || lat > 85) return null;
+    const lon = ((((rawLon + 180) % 360) + 360) % 360) - 180;
     return { lat, lon };
   };
 

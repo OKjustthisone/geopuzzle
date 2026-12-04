@@ -27,7 +27,7 @@ import {
 } from './utils/sound';
 
 const CURRENT_MODE: PuzzleModeType = 'world-map';
-const STORAGE_KEY = 'world-geo-puzzle-state-v2';
+const STORAGE_KEY = 'world-geo-puzzle-state-v3';
 
 interface SavedGameData {
   pieces: Record<string, PieceRuntimeState>;
