@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Play } from 'lucide-react';
 import { BottomControls } from './components/BottomControls';
+import { CountryInfoPanel } from './components/CountryInfoPanel';
 import { CountrySidebar } from './components/CountrySidebar';
 import { HistoryModal } from './components/HistoryModal';
 import { MapCanvas, type CameraRequest } from './components/MapCanvas';
@@ -116,6 +117,7 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
+  const [inspectedPieceId, setInspectedPieceId] = useState<string | null>(null);
   const [hintPieceId, setHintPieceId] = useState<string | null>(null);
   const [recentSnappedId, setRecentSnappedId] = useState<string | null>(null);
   const [pulsePieceId, setPulsePieceId] = useState<string | null>(null);
@@ -284,6 +286,31 @@ export function App() {
     [muted, hintPieceId],
   );
 
+  const handleInspectPlacedPiece = useCallback(
+    (pieceId: string) => {
+      const piece = piecesById.get(pieceId);
+      const st = pieceStates[pieceId];
+      if (!piece || !st?.placed) return;
+      setSelectedPieceId(null);
+      setInspectedPieceId(pieceId);
+      playSelectSound(muted);
+    },
+    [piecesById, pieceStates, muted],
+  );
+
+  const handleLocatePlaced = useCallback(
+    (pieceId: string) => {
+      const piece = piecesById.get(pieceId);
+      if (!piece) return;
+      setCameraRequest({
+        id: Date.now(),
+        target: piece.mainCentroid,
+        minScale: piece.isMicro ? 5 : 1.5,
+      });
+    },
+    [piecesById],
+  );
+
   const handleSelectFromList = useCallback(
     (pieceId: string) => {
       const piece = piecesById.get(pieceId);
@@ -292,12 +319,14 @@ export function App() {
 
       if (st.placed) {
         setSelectedPieceId(null);
+        setInspectedPieceId(pieceId);
+        playSelectSound(muted);
         setCameraRequest({
           id: Date.now(),
           target: piece.mainCentroid,
-          minScale: piece.isMicro ? 5 : 1.5,
+          minScale: piece.isMicro ? 5 : undefined,
+          onlyIfOutside: !piece.isMicro,
         });
-        showToast(`「${piece.nameZh}」已还原到正确位置`, 'success');
       } else {
         setSelectedPieceId(pieceId);
         playSelectSound(muted);
@@ -318,7 +347,7 @@ export function App() {
         triggerLocatePulse(pieceId);
       }
     },
-    [piecesById, pieceStates, muted, hintPieceId, showToast, triggerLocatePulse],
+    [piecesById, pieceStates, muted, hintPieceId, triggerLocatePulse],
   );
 
   const handleLocateSelected = useCallback(() => {
@@ -453,6 +482,7 @@ export function App() {
       }
       setPieceStates(createScatteredState(dataset.pieces, Date.now()));
       setSelectedPieceId(null);
+      setInspectedPieceId(null);
       setHintPieceId(null);
       setRecentSnappedId(null);
       setHintsUsed(0);
@@ -520,6 +550,7 @@ export function App() {
         handleTriggerHint();
       } else if (e.key === 'Escape') {
         setSelectedPieceId(null);
+        setInspectedPieceId(null);
         setHintPieceId(null);
         setConfirmResetOpen(false);
         setHistoryOpen(false);
@@ -550,6 +581,17 @@ export function App() {
 
   const selectedPiece = selectedPieceId ? piecesById.get(selectedPieceId) ?? null : null;
   const selectedIsPlaced = selectedPieceId ? Boolean(pieceStates[selectedPieceId]?.placed) : false;
+  const inspectedPiece =
+    inspectedPieceId && pieceStates[inspectedPieceId]?.placed
+      ? piecesById.get(inspectedPieceId) ?? null
+      : null;
+  const inspectedCenterCoord = useMemo(
+    () =>
+      inspectedPiece
+        ? dataset.invertPoint(inspectedPiece.mainCentroid.x, inspectedPiece.mainCentroid.y)
+        : null,
+    [inspectedPiece, dataset],
+  );
   const formattedGeo = cursorGeo ? formatLatLon(cursorGeo.lat, cursorGeo.lon) : null;
 
   return (
@@ -558,6 +600,7 @@ export function App() {
         pieces={dataset.pieces}
         pieceStates={pieceStates}
         selectedPieceId={selectedPieceId}
+        inspectedPieceId={inspectedPiece?.id ?? null}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         onSelectFromList={handleSelectFromList}
@@ -570,6 +613,7 @@ export function App() {
           dataset={dataset}
           pieceStates={pieceStates}
           selectedPieceId={selectedPieceId}
+          inspectedPieceId={inspectedPiece?.id ?? null}
           hintPieceId={hintPieceId}
           recentSnappedId={recentSnappedId}
           pulsePieceId={pulsePieceId}
@@ -581,6 +625,7 @@ export function App() {
           onViewportChange={setViewport}
           onContainerSizeChange={handleContainerSizeChange}
           onSelectPiece={handleSelectPiece}
+          onInspectPlacedPiece={handleInspectPlacedPiece}
           onMovePiece={handleMovePiece}
           onSnapPiece={handleSnapPiece}
           onCursorGeoChange={setCursorGeo}
@@ -650,9 +695,11 @@ export function App() {
               <span className="geo-coord-text is-muted">移动鼠标查看经纬度</span>
             )}
           </div>
-          <div className="bottom-left-tip">
-            滚轮缩放 · 拖拽海域平移 · 接近目标自动吸附
-          </div>
+          {containerSize.width >= 900 && (
+            <div className="bottom-left-tip">
+              滚轮缩放 · 拖拽海域平移 · 接近目标自动吸附
+            </div>
+          )}
         </div>
 
         {/* Floating Toast Notification */}
@@ -662,6 +709,16 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Right-Side Wikipedia Country Intro Panel (for clicked placed countries) */}
+      {inspectedPiece && (
+        <CountryInfoPanel
+          piece={inspectedPiece}
+          centerCoord={inspectedCenterCoord}
+          onLocateOnMap={handleLocatePlaced}
+          onClose={() => setInspectedPieceId(null)}
+        />
+      )}
 
       {/* History Modal */}
       {historyOpen && (

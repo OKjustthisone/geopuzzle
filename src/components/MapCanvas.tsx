@@ -19,6 +19,7 @@ interface MapCanvasProps {
   dataset: WorldMapDataset;
   pieceStates: Record<string, PieceRuntimeState>;
   selectedPieceId: string | null;
+  inspectedPieceId: string | null;
   hintPieceId: string | null;
   recentSnappedId: string | null;
   pulsePieceId: string | null;
@@ -30,6 +31,7 @@ interface MapCanvasProps {
   onViewportChange: (next: ViewportTransform) => void;
   onContainerSizeChange: (size: { width: number; height: number }) => void;
   onSelectPiece: (pieceId: string | null) => void;
+  onInspectPlacedPiece: (pieceId: string) => void;
   onMovePiece: (pieceId: string, dx: number, dy: number) => void;
   onSnapPiece: (pieceId: string) => void;
   onCursorGeoChange?: (coord: { lat: number; lon: number } | null) => void;
@@ -43,6 +45,8 @@ interface DragSession {
   // For pan
   startViewX: number;
   startViewY: number;
+  clickedPlacedPieceId?: string;
+  clickedEmptyOcean?: boolean;
   // For piece drag
   pieceId?: string;
   startDx?: number;
@@ -80,6 +84,7 @@ const PlacedPiecesLayer = memo(function PlacedPiecesLayer({
   showMicroMarkers,
   scale,
   recentSnappedId,
+  inspectedPieceId,
   onHover,
 }: {
   pieces: PuzzlePieceData[];
@@ -87,6 +92,7 @@ const PlacedPiecesLayer = memo(function PlacedPiecesLayer({
   showMicroMarkers: boolean;
   scale: number;
   recentSnappedId: string | null;
+  inspectedPieceId: string | null;
   onHover: (piece: PuzzlePieceData | null, e?: React.PointerEvent) => void;
 }) {
   const microRadius = Math.max(1.5, Math.min(4.2, 4.2 / scale));
@@ -98,10 +104,12 @@ const PlacedPiecesLayer = memo(function PlacedPiecesLayer({
         const st = pieceStates[p.id];
         if (!st?.placed) return null;
         const isJustSnapped = p.id === recentSnappedId;
+        const isInspected = p.id === inspectedPieceId;
         return (
           <g
             key={p.id}
-            className={isJustSnapped ? 'placed-piece-group just-snapped' : 'placed-piece-group'}
+            data-placed-piece-id={p.id}
+            className={`placed-piece-group ${isJustSnapped ? 'just-snapped' : ''} ${isInspected ? 'is-inspected' : ''}`}
             onPointerEnter={(e) => onHover(p, e)}
             onPointerMove={(e) => onHover(p, e)}
             onPointerLeave={() => onHover(null)}
@@ -126,6 +134,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   dataset,
   pieceStates,
   selectedPieceId,
+  inspectedPieceId,
   hintPieceId,
   recentSnappedId,
   pulsePieceId,
@@ -137,6 +146,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onViewportChange,
   onContainerSizeChange,
   onSelectPiece,
+  onInspectPlacedPiece,
   onMovePiece,
   onSnapPiece,
   onCursorGeoChange,
@@ -285,6 +295,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const handleSvgPointerDown = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
       if (e.button !== 0 && e.button !== 1) return;
+      const targetEl = e.target as Element | null;
+      const placedGroup = targetEl?.closest?.('[data-placed-piece-id]');
+      const clickedPlacedPieceId =
+        e.button === 0 ? placedGroup?.getAttribute('data-placed-piece-id') ?? undefined : undefined;
+      const clickedEmptyOcean =
+        !clickedPlacedPieceId &&
+        (targetEl === e.currentTarget || Boolean(targetEl?.classList.contains('ocean-board')));
+
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -297,6 +315,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         startClientY: e.clientY,
         startViewX: viewport.x,
         startViewY: viewport.y,
+        clickedPlacedPieceId,
+        clickedEmptyOcean,
         moved: false,
       };
       setIsPanning(true);
@@ -373,13 +393,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
       if (session.mode === 'pan') {
         setIsPanning(false);
-        // Clicking empty ocean without dragging clears selection
-        const targetEl = e.target as Element | null;
-        if (
-          !session.moved &&
-          (targetEl === e.currentTarget || targetEl?.classList.contains('ocean-board'))
-        ) {
-          onSelectPiece(null);
+        if (!session.moved) {
+          if (session.clickedPlacedPieceId) {
+            onInspectPlacedPiece(session.clickedPlacedPieceId);
+          } else if (session.clickedEmptyOcean) {
+            onSelectPiece(null);
+          }
         }
         return;
       }
@@ -402,7 +421,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }
       }
     },
-    [viewport.scale, getSnapThreshold, onSnapPiece, onMovePiece, onSelectPiece],
+    [viewport.scale, getSnapThreshold, onSnapPiece, onMovePiece, onSelectPiece, onInspectPlacedPiece],
   );
 
   const handleHoverPiece = useCallback(
@@ -511,6 +530,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             showMicroMarkers={showMicroMarkers}
             scale={viewport.scale}
             recentSnappedId={recentSnappedId}
+            inspectedPieceId={inspectedPieceId}
             onHover={handlePlacedHover}
           />
 

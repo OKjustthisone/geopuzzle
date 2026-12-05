@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ interface CountrySidebarProps {
   pieces: PuzzlePieceData[];
   pieceStates: Record<string, PieceRuntimeState>;
   selectedPieceId: string | null;
+  inspectedPieceId: string | null;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectFromList: (pieceId: string) => void;
@@ -25,6 +27,7 @@ export const CountrySidebar: React.FC<CountrySidebarProps> = ({
   pieces,
   pieceStates,
   selectedPieceId,
+  inspectedPieceId,
   collapsed,
   onToggleCollapse,
   onSelectFromList,
@@ -54,14 +57,15 @@ export const CountrySidebar: React.FC<CountrySidebarProps> = ({
     });
   }, [sortedPieces, pieceStates, filter, query]);
 
-  // Auto-scroll selected country into view in sidebar
+  // Auto-scroll selected or inspected country into view in sidebar
+  const activeListId = selectedPieceId ?? inspectedPieceId;
   useEffect(() => {
-    if (!selectedPieceId || collapsed) return;
-    const el = itemRefs.current[selectedPieceId];
+    if (!activeListId || collapsed) return;
+    const el = itemRefs.current[activeListId];
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [selectedPieceId, collapsed]);
+  }, [activeListId, collapsed]);
 
   const unplacedCount = totalCount - placedCount;
   const percentage = totalCount > 0 ? (placedCount / totalCount) * 100 : 0;
@@ -198,6 +202,7 @@ export const CountrySidebar: React.FC<CountrySidebarProps> = ({
           filteredPieces.map((piece) => {
             const placed = Boolean(pieceStates[piece.id]?.placed);
             const selected = piece.id === selectedPieceId;
+            const inspected = placed && piece.id === inspectedPieceId;
             return (
               <button
                 key={piece.id}
@@ -206,7 +211,7 @@ export const CountrySidebar: React.FC<CountrySidebarProps> = ({
                 }}
                 type="button"
                 role="listitem"
-                className={`country-list-item ${placed ? 'is-placed' : 'is-unplaced'} ${selected ? 'is-selected' : ''}`}
+                className={`country-list-item ${placed ? 'is-placed' : 'is-unplaced'} ${selected ? 'is-selected' : ''} ${inspected ? 'is-inspected' : ''}`}
                 onClick={() => onSelectFromList(piece.id)}
               >
                 <span className="country-status-icon">
@@ -220,8 +225,11 @@ export const CountrySidebar: React.FC<CountrySidebarProps> = ({
                   <span className="country-name-zh">{piece.nameZh}</span>
                   <span className="country-name-en">{piece.nameEn}</span>
                 </span>
-                <span className="country-locate-hint" title={placed ? '定位到地图位置' : '选中并定位拼图块'}>
-                  <LocateFixed size={14} />
+                <span
+                  className="country-locate-hint"
+                  title={placed ? '查看国家维基百科介绍并定位' : '选中并定位拼图块'}
+                >
+                  {placed ? <BookOpen size={14} /> : <LocateFixed size={14} />}
                 </span>
               </button>
             );
